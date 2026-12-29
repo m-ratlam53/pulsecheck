@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -27,6 +27,9 @@ class Monitor(Base):
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_latency_ms: Mapped[float | None]
 
+    # Failed checks in a row.
+    failures: Mapped[int] = mapped_column(default=0, server_default="0")
+
     checks: Mapped[list["Check"]] = relationship(
         cascade="all, delete-orphan", passive_deletes=True
     )
@@ -43,3 +46,15 @@ class Check(Base):
     status_code: Mapped[int | None]
     latency_ms: Mapped[float | None]
     error: Mapped[str | None] = mapped_column(String(200))
+
+
+class Alert(Base):
+    """An alert waiting for delivery. Deleted once the webhook accepts it."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    attempts: Mapped[int] = mapped_column(default=0)

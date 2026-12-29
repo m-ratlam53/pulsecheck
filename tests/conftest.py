@@ -3,20 +3,29 @@ import os
 # Must be set before anything imports app.config.
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
 os.environ["WEBHOOK_URL"] = ""
+os.environ["APP_PASSWORD"] = ""
+os.environ["FAILURE_THRESHOLD"] = "2"
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
-from app.db import Base, SessionLocal, engine
+from app.db import Base, SessionLocal, engine, migrate
 from app.main import app
+
+
+def drop_tables():
+    Base.metadata.drop_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
 
 
 @pytest.fixture(autouse=True)
 def clean_db():
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    drop_tables()
+    migrate()
     yield
-    Base.metadata.drop_all(engine)
+    drop_tables()
 
 
 @pytest.fixture

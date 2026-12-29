@@ -1,0 +1,25 @@
+# Optional: serve PulseCheck publicly over HTTPS. Needs DOMAIN and APP_PASSWORD.
+# docker compose -f docker-compose.yml -f docker-compose.https.yml up --build -d
+services:
+  api:
+    environment:
+      APP_PASSWORD: ${APP_PASSWORD:?Set a long APP_PASSWORD in .env before going public}
+
+  # Gets and renews the certificate, and redirects HTTP to HTTPS.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN:?Set DOMAIN in .env, such as status.example.com}", "--to", "api:8000"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  # Holds the certificates.
+  caddy-data:

@@ -34,6 +34,9 @@ flowchart LR
 - The image is a multi-stage build that runs as a non-root user.
 - Health checks order the startup: database, then API, then worker.
 - On `SIGTERM` the worker finishes running checks before it exits.
+- A failed check is repeated after 10 seconds, so a single network blip does not trigger an alert.
+- Alerts are queued in Postgres and retried with increasing delays for about a day if the webhook is unreachable.
+- The API applies database migrations when it starts.
 
 ## Configuration
 
@@ -45,6 +48,23 @@ Copy `.env.example` to `.env` to change any of these.
 | `PORT` | `8000` | Port on localhost |
 | `RETENTION_DAYS` | `30` | How long check history is kept |
 | `WEBHOOK_URL` | empty | Slack-compatible webhook for alerts |
+| `FAILURE_THRESHOLD` | `2` | Failed checks in a row before a site is reported as down |
+| `APP_PASSWORD` | empty | Password for the dashboard and API. Empty disables the login |
+| `DOMAIN` | empty | Public domain, only used for HTTPS (see below) |
+
+## Public access over HTTPS
+
+By default PulseCheck is only reachable from the machine it runs on. To publish it:
+
+1. Point a domain's DNS record at the server and open ports 80 and 443.
+2. Set `DOMAIN` and a long random `APP_PASSWORD` in `.env`.
+3. Start it with the HTTPS file added:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.https.yml up --build -d
+   ```
+
+[Caddy](https://caddyserver.com) then gets and renews the certificate and redirects HTTP to HTTPS. It refuses to start without a password.
 
 ## API
 
@@ -71,8 +91,19 @@ pytest
 ruff check .
 ```
 
+To run without Docker, start `uvicorn app.main:app` first and then `python -m app.worker`. This uses SQLite and also works on Windows, where the virtual environment is activated with `.venv\Scripts\activate`.
+
+After changing `app/models.py`, create a migration and review it:
+
+```bash
+alembic upgrade head
+alembic revision --autogenerate -m "Describe the change"
+```
+
 Tests use SQLite by default. CI runs them against PostgreSQL, then builds and starts the full Compose stack.
 
 ## Security
 
-There is no login, and the worker requests any URL it is given, including internal ones. Compose therefore binds the port to localhost only. Put authentication in front of it before exposing it.
+Set `APP_PASSWORD` to require a login (HTTP Basic, any username). `/health` stays open.
+
+The worker requests any URL it is given, including internal ones, so that it can monitor internal services. Only give the password to people you trust with that. Compose binds the port to localhost only. To expose it, use the HTTPS setup above rather than opening that port. Failed logins are not rate limited, so use a long random password.

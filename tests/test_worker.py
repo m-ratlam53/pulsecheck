@@ -7,8 +7,8 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.db import SessionLocal, engine
-from app.models import Check, Monitor, utcnow
-from app.worker import Result, claim_due, probe, prune, record
+from app.models import Alert, Check, Monitor, utcnow
+from app.worker import Result, claim_alert, claim_due, deliver, probe, prune, record
 
 
 def add_monitor(db, **values) -> Monitor:
@@ -65,14 +65,57 @@ def test_claim_skips_rows_locked_by_another_worker(db):
         assert claim_due(db, 10) == []
 
 
-def test_alerts_only_on_state_change(db):
+UP = Result(is_up=True, status_code=200)
+DOWN = Result(is_up=False, status_code=500)
+
+
+def test_alerts_once_when_failure_is_confirmed_and_on_recovery(db):
     monitor_id = add_monitor(db).id
-    up, down = Result(is_up=True, status_code=200), Result(is_up=False, status_code=500)
-    messages = [record(db, monitor_id, r) for r in (up, down, down, up)]
-    assert messages[0] is None
-    assert messages[1].startswith("DOWN") and "HTTP 500" in messages[1]
-    assert messages[2] is None
-    assert messages[3].startswith("UP")
+    messages = [record(db, monitor_id, r) for r in (UP, DOWN, DOWN, DOWN, UP, UP)]
+    assert [m and m.split(":")[0] for m in messages] == [None, None, "DOWN", None, "UP", None]
+    assert "HTTP 500" in messages[2]
+
+
+def test_single_failure_does_not_alert(db):
+    monitor_id = add_monitor(db).id
+    assert [record(db, monitor_id, r) for r in (UP, DOWN, UP, DOWN, UP)] == [None] * 5
+
+
+def test_first_failure_is_rechecked_soon(db):
+    monitor = add_monitor(db)
+    monitor.interval_seconds = 86_400
+    claim_due(db, 10)
+    record(db, monitor.id, DOWN)
+    soon = select(Monitor.id).where(Monitor.next_check_at <= utcnow() + timedelta(seconds=11))
+    assert db.scalar(soon) == monitor.id
+
+
+def send_alert(alert, status):
+    async def go():
+        transport = httpx.MockTransport(lambda _: httpx.Response(status))
+        async with httpx.AsyncClient(transport=transport) as client:
+            await deliver(client, alert)
+
+    asyncio.run(go())
+
+
+def test_alert_is_kept_until_delivered(db, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_url", "https://hook.test")
+    monitor_id = add_monitor(db).id
+    record(db, monitor_id, DOWN)
+    record(db, monitor_id, DOWN)
+
+    alert = claim_alert(db)
+    assert alert.message.startswith("DOWN")
+    send_alert(alert, 503)
+    assert claim_alert(db) is None  # waiting for its retry
+
+    alert.next_attempt_at = utcnow()
+    db.commit()
+    retry = claim_alert(db)
+    assert retry.attempts == 2
+    send_alert(retry, 200)
+    assert db.scalar(select(func.count()).select_from(Alert)) == 0
 
 
 def test_record_ignores_deleted_monitor(db):

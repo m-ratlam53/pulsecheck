@@ -42,6 +42,16 @@ jobs:
         run: docker compose up --build --detach --wait
       - name: Smoke test
         run: curl --fail --silent --show-error http://localhost:8000/health
+      - name: HTTPS smoke test
+        env:
+          DOMAIN: localhost
+          APP_PASSWORD: ci-password
+          COMPOSE_FILE: docker-compose.yml:docker-compose.https.yml
+        run: |
+          docker compose up --detach --wait
+          curl --insecure --fail --silent --show-error --retry 5 --retry-all-errors \
+            --user ci:ci-password https://localhost/api/monitors
+          test "$(curl --insecure --silent --output /dev/null --write-out '%{http_code}' https://localhost/)" = 401
       - name: Show logs on failure
         if: failure()
         run: docker compose logs

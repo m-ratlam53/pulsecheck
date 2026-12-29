@@ -1,15 +1,19 @@
-from collections.abc import AsyncIterator
+import base64
+import binascii
+import secrets
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
-from app.db import Base, engine, get_db
+from app.config import settings
+from app.db import get_db, migrate
 from app.models import Check, Monitor, utcnow
 from app.schemas import CheckOut, MonitorCreate, MonitorOut
 
@@ -18,12 +22,42 @@ DASHBOARD = Path(__file__).parent / "static" / "index.html"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    Base.metadata.create_all(engine)
+    migrate()
     yield
 
 
 app = FastAPI(title="PulseCheck", lifespan=lifespan)
 Db = Annotated[Session, Depends(get_db)]
+
+
+def password_ok(header: str) -> bool:
+    """Check an HTTP Basic header. Any username is accepted."""
+    scheme, _, encoded = header.partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        _, _, password = base64.b64decode(encoded).partition(b":")
+    except (binascii.Error, ValueError):
+        return False
+    return secrets.compare_digest(password, settings.app_password.encode())
+
+
+# Middleware rather than a dependency, so that /docs is covered too.
+@app.middleware("http")
+async def require_login(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    if (
+        settings.app_password
+        and request.url.path != "/health"
+        and not password_ok(request.headers.get("Authorization", ""))
+    ):
+        return JSONResponse(
+            {"detail": "Login required"},
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="PulseCheck", charset="UTF-8"'},
+        )
+    return await call_next(request)
 
 
 def get_monitor(monitor_id: int, db: Db) -> Monitor:

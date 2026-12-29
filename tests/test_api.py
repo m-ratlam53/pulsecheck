@@ -1,5 +1,6 @@
 import pytest
 
+from app.config import settings
 from app.worker import Result, record
 
 SITE = {"name": "Example", "url": "https://example.com", "interval_seconds": 30}
@@ -7,6 +8,20 @@ SITE = {"name": "Example", "url": "https://example.com", "interval_seconds": 30}
 
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_login(client, monkeypatch):
+    monkeypatch.setattr(settings, "app_password", "s3cret:é")
+    for path in ("/", "/docs", "/openapi.json", "/api/monitors"):
+        response = client.get(path)
+        assert response.status_code == 401
+        assert response.headers["WWW-Authenticate"].startswith("Basic")
+    assert client.get("/api/monitors", auth=("me", "wrong")).status_code == 401
+    bad = {"Authorization": "Basic not-base64"}
+    assert client.get("/api/monitors", headers=bad).status_code == 401
+    good = (b"me", "s3cret:é".encode())
+    assert client.get("/api/monitors", auth=good).status_code == 200
+    assert client.get("/health").status_code == 200
 
 
 def test_dashboard_is_served(client):

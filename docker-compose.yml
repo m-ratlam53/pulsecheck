@@ -5,6 +5,8 @@ x-app: &app
     DATABASE_URL: postgresql+psycopg://pulse:${POSTGRES_PASSWORD:-pulse}@db:5432/pulse
     WEBHOOK_URL: ${WEBHOOK_URL:-}
     RETENTION_DAYS: ${RETENTION_DAYS:-30}
+    FAILURE_THRESHOLD: ${FAILURE_THRESHOLD:-2}
+    APP_PASSWORD: ${APP_PASSWORD:-}
 
 services:
   db:
@@ -24,7 +26,7 @@ services:
 
   api:
     <<: *app
-    # Localhost only: the app has no login.
+    # Localhost only: login is optional and plain HTTP does not protect it.
     ports:
       - "127.0.0.1:${PORT:-8000}:8000"
     depends_on:
@@ -40,7 +42,7 @@ services:
     <<: *app
     command: ["python", "-m", "app.worker"]
     stop_grace_period: 15s
-    # The API creates the tables, so wait until it is healthy.
+    # The API migrates the database, so wait until it is healthy.
     depends_on:
       api:
         condition: service_healthy
