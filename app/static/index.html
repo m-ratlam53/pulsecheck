@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseCheck</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f5; --card: #fff; --text: #1d2420; --muted: #5f6b64; --line: #dde2de; --up: #1f8a55; --down: #c8372d; --idle: #aab3ad; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #141816; --card: #1d2320; --text: #e6ebe8; --muted: #9aa69f; --line: #313935; --up: #45b97c; --down: #ef6a5f; --idle: #56605a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 16px; }
+  h1 { margin: 0; font-size: 28px; }
+  #summary { margin: 0 0 24px; color: var(--muted); }
+  form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  input, button { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); }
+  input[name=name] { flex: 1 1 140px; } input[name=url] { flex: 3 1 240px; } input[name=interval] { width: 100px; }
+  button { cursor: pointer; }
+  form button { background: var(--text); color: var(--bg); border-color: var(--text); }
+  #error { color: var(--down); min-height: 24px; margin: 0 0 8px; }
+  .monitor { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; padding: 16px; margin-bottom: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  .name { font-weight: 600; } .url { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+  .status { font-weight: 600; text-align: right; color: var(--muted); } .status.up { color: var(--up); } .status.down { color: var(--down); }
+  .stats { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .bars { grid-column: 1 / -1; display: flex; gap: 3px; height: 24px; margin: 8px 0 4px; }
+  .bars i { flex: 1; border-radius: 2px; background: var(--idle); opacity: .4; } .bars .up { background: var(--up); opacity: 1; } .bars .down { background: var(--down); opacity: 1; }
+  .remove { justify-self: end; padding: 2px 8px; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>PulseCheck</h1>
+  <p id="summary">Loading…</p>
+  <form id="add">
+    <input name="name" placeholder="Name" aria-label="Name" maxlength="100" required>
+    <input name="url" type="url" placeholder="https://example.com" aria-label="URL" required>
+    <input name="interval" type="number" value="60" min="10" max="86400" aria-label="Interval in seconds" title="Interval in seconds" required>
+    <button>Add monitor</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <section id="list"></section>
+</main>
+<script>
+const BARS = 40;
+const $ = (id) => document.getElementById(id);
+
+// textContent, never innerHTML: names and URLs are user input.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+async function api(path, options) {
+  const response = await fetch("/api/monitors" + path, options);
+  if (!response.ok) {
+    const { detail } = await response.json().catch(() => ({}));
+    throw new Error(Array.isArray(detail) ? detail[0].msg : detail || "Request failed");
+  }
+  return response.status === 204 ? null : response.json();
+}
+
+function render(monitor, checks) {
+  const state = monitor.is_up === null ? "" : monitor.is_up ? "up" : "down";
+  const card = el("article", "monitor");
+  const title = el("div");
+  title.append(el("div", "name", monitor.name), el("div", "url", monitor.url));
+
+  const bars = el("div", "bars");
+  for (let i = checks.length; i < BARS; i++) bars.append(el("i"));
+  for (const c of checks.reverse()) {
+    const bar = el("i", c.is_up ? "up" : "down");
+    const detail = c.error || `HTTP ${c.status_code}, ${c.latency_ms} ms`;
+    bar.title = `${new Date(c.checked_at).toLocaleString()}: ${detail}`;
+    bars.append(bar);
+  }
+
+  const stats = [`every ${monitor.interval_seconds}s`];
+  if (monitor.uptime_24h !== null) stats.unshift(`${monitor.uptime_24h}% uptime (24h)`);
+  if (monitor.last_latency_ms !== null) stats.push(`${Math.round(monitor.last_latency_ms)} ms`);
+
+  const remove = el("button", "remove", "Delete");
+  remove.onclick = () => {
+    if (confirm(`Delete ${monitor.name} and its history?`)) act(() => api(`/${monitor.id}`, { method: "DELETE" }));
+  };
+  card.append(title, el("div", `status ${state}`, { up: "Up", down: "Down" }[state] || "Pending"),
+    bars, el("div", "stats", stats.join(" · ")), remove);
+  return card;
+}
+
+async function refresh() {
+  const monitors = await api("");
+  const checks = await Promise.all(monitors.map((m) => api(`/${m.id}/checks?limit=${BARS}`).catch(() => [])));
+  $("list").replaceChildren(...monitors.map((m, i) => render(m, checks[i])));
+  const down = monitors.filter((m) => m.is_up === false).length;
+  $("summary").textContent = !monitors.length ? "No monitors yet. Add one below."
+    : down ? `${down} of ${monitors.length} down` : `${monitors.length} monitored, none down`;
+}
+
+async function act(fn) {
+  try {
+    await fn();
+    await refresh();
+    $("error").textContent = "";
+  } catch (error) {
+    $("error").textContent = error.message;
+  }
+}
+
+$("add").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = new FormData(form);
+  act(async () => {
+    await api("", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: data.get("name"), url: data.get("url"), interval_seconds: Number(data.get("interval")) }),
+    });
+    form.reset();
+  });
+};
+
+act(async () => {});
+setInterval(() => act(async () => {}), 5000);
+</script>
+</body>
+</html>
