@@ -1,8 +1,12 @@
 # PulseCheck
 
+[![CI](https://github.com/m-ratlam53/pulsecheck/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/m-ratlam53/pulsecheck/actions/workflows/ci.yml)
+
 A self-hosted uptime monitor. Add URLs, and a background worker checks them on a schedule, records latency and uptime, and sends an alert when a site goes down or recovers.
 
 Built with Python 3.13, FastAPI, SQLAlchemy, PostgreSQL and Docker Compose.
+
+![Dashboard with four monitors, one of them down (sample data)](docs/dashboard.png)
 
 ## Run it
 
